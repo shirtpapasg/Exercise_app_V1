@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
     "api/vision.js": {
-      "maxDuration": 30
+      "maxDuration": 60
     }
   }
 }

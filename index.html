@@ -2701,7 +2701,7 @@ class Component extends DCLogic {
     ringMove:'#c2185b', ringEx:'#3f7d00', ringStand:'#0a6ba8' };
   get H() { return (this.state && this.state.theme === 'light') ? this.PAL_LIGHT : this.PAL_DARK; }
   KEY = 'pl_v1';
-  VERSION = '1.6';
+  VERSION = '1.7';
   IDLE_MS = 8000;
 
   TOUR = [
@@ -2723,10 +2723,12 @@ class Component extends DCLogic {
   ];
 
   RELEASE = {
-    version: 'Version 1.6', date: 'September 2026', title: 'Your phone counts the push-ups.',
-    sub: 'Prop it on the floor and go. Plus everything from 1.5: arcade sound, a shared squad leaderboard, and a real Apple Watch route.',
+    version: 'Version 1.7', date: 'December 2026', title: 'Today means today.',
+    sub: 'The day, the week and the streak are now counted from your dated plates, so they are right on day two and every day after. Plus the push-up counter from 1.6.',
     cta: 'Start logging',
     items: [
+      { glyph:'📸', head:'Sharper plate reading', body:'Photos are now read by Claude Opus 5.5, which thinks through portions, oils and sauces before it gives a number.', hue:'rgba(102,204,255,.18)' },
+      { glyph:'📅', head:'A real day, a real week', body:'Today’s ring, the week’s bars and your streak are all read back out of your dated plates. Before this, today’s total quietly added up every plate you had ever logged.', hue:'rgba(63,195,95,.18)' },
       { glyph:'💪', head:'Push-up counter', body:'Open the workout timer → Count my push-ups. The camera tracks your arm, counts every full rep out loud, and estimates the calories from your weight and pace. It all runs on your phone — no video is saved or sent.', hue:'#66ccff' },
       { glyph:'🔊', head:'Arcade sound', body:'A coin-collect when a plate lands, a rising run when you clear your target, something sharper when you pass someone. Ordinary taps stay silent. Off in one tap: Me → Sound effects.', hue:'#b557e6' },
       { glyph:'◉', head:'One shared leaderboard', body:'Sign in by email and everyone on your squad code lands on the same table. Only totals sync — your photos never leave your phone.', hue:'#3fc35f' },
@@ -2810,9 +2812,7 @@ class Component extends DCLogic {
     prof: { name:'You', initials:'YO', sex:'m', age:35, h:175, start:80, w:80, goal:74, act:1.45, pace:0.5 },
     ob: { step:0 },
     // Cold start: nothing logged, nothing earned, nothing measured.
-    week: [ { d:'Mon', kcal:0, pro:0, logged:0 }, { d:'Tue', kcal:0, pro:0, logged:0 },
-      { d:'Wed', kcal:0, pro:0, logged:0 }, { d:'Thu', kcal:0, pro:0, logged:0 },
-      { d:'Fri', kcal:0, pro:0, logged:0 }, { d:'Sat', kcal:0, pro:0, logged:0 } ],
+    // No stored week, no stored day: myWeek() derives both from the dated meal log.
     meals: [],
     weights: [],
     streak: 0, freezes: 0, wins: 0, promoted: false,
@@ -2868,7 +2868,7 @@ class Component extends DCLogic {
       if (raw) {
         const s = JSON.parse(raw);
         this.setState({ prof:s.prof||this.state.prof, meals:s.meals||[], weights:s.weights||this.state.weights,
-          streak:s.streak??this.state.streak, freezes:s.freezes??this.state.freezes, week:s.week||this.state.week,
+          streak:this.computeStreak(s.meals||[]), freezes:s.freezes??this.state.freezes,
           wins:s.wins||0, promoted:!!s.promoted, reminders: s.reminders !== false, voiceSpeak: s.voiceSpeak !== false,
           demo: s.demo !== false,
           sfx: s.sfx !== false,
@@ -2953,7 +2953,7 @@ class Component extends DCLogic {
   }
   persist(extra) {
     const s = Object.assign({}, this.state, extra||{});
-    try { localStorage.setItem(this.KEY, JSON.stringify({ prof:s.prof, meals:s.meals, weights:s.weights, streak:s.streak, freezes:s.freezes, week:s.week, onboarded:s.onboarded, metric:s.metric, demo:s.demo, sfx:s.sfx, health:s.health, wins:s.wins, promoted:s.promoted, reminders:s.reminders, voiceSpeak:s.voiceSpeak, remindSlots:s.remindSlots, musicSource:s.musicSource, lastMusicApp:s.lastMusicApp, vibe:s.vibe, customMoves:s.customMoves, workoutLog:s.workoutLog, savedPlan:s.savedPlan, theme:s.theme })); } catch(e) {}
+    try { localStorage.setItem(this.KEY, JSON.stringify({ prof:s.prof, meals:s.meals, weights:s.weights, freezes:s.freezes, onboarded:s.onboarded, metric:s.metric, demo:s.demo, sfx:s.sfx, health:s.health, wins:s.wins, promoted:s.promoted, reminders:s.reminders, voiceSpeak:s.voiceSpeak, remindSlots:s.remindSlots, musicSource:s.musicSource, lastMusicApp:s.lastMusicApp, vibe:s.vibe, customMoves:s.customMoves, workoutLog:s.workoutLog, savedPlan:s.savedPlan, theme:s.theme })); } catch(e) {}
   }
   later(fn, ms) { this.timers = this.timers || []; this.timers.push(setTimeout(fn, ms)); }
   // Adjusts the scale reading; the value is only committed to the trend by logWeighIn.
@@ -3031,10 +3031,49 @@ class Component extends DCLogic {
   }
   earned() { const H = this.state.health;
     return this.healthFresh() ? H.workouts.reduce((a,w)=>a+w.kcal, 0) : 0; }
+  // ---------- the day ----------
+  // A LOCAL calendar day, never UTC: a plate logged at 01:00 in Singapore belongs to
+  // that morning, not to the day before. Every per-day figure keys off this one string.
+  dayKey(ts) {
+    const d = (ts == null) ? new Date() : new Date(ts);
+    return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+  }
+  // Totals for ONE calendar day, summed from the dated meal log. No per-day counter is
+  // stored anywhere, so there is nothing to reset at midnight and nothing to drift:
+  // the log of plates is the only record, and every figure is read back out of it.
+  dayTotals(key, meals) {
+    const n = { k:0,p:0,c:0,f:0,fb:0 }; let logged = 0;
+    (meals || this.state.meals).forEach(m => {
+      if (this.dayKey(m.ts) !== key) return;
+      const x = this.mealNut(m); n.k+=x.k; n.p+=x.p; n.c+=x.c; n.f+=x.f; n.fb+=(x.fb||0); logged++;
+    });
+    return { n, logged };
+  }
   today() {
-    const T = this.targets(); const n = { k:0,p:0,c:0,f:0,fb:0 };
-    this.state.meals.forEach(m => { const x=this.mealNut(m); n.k+=x.k; n.p+=x.p; n.c+=x.c; n.f+=x.f; n.fb+=(x.fb||0); });
-    return { n, T, logged:this.state.meals.length };
+    const T = this.targets(); const t = this.dayTotals(this.dayKey());
+    return { n: t.n, T, logged: t.logged };
+  }
+  // Monday to Sunday of the week containing ts, as local day keys. Monday first because
+  // the league week runs Mon-Sun; getDay() puts Sunday at 0, hence the shift.
+  weekKeys(ts) {
+    const base = (ts == null) ? new Date() : new Date(ts);
+    base.setHours(12,0,0,0);
+    const mon = new Date(base); mon.setDate(base.getDate() - ((base.getDay() + 6) % 7));
+    const out = [];
+    for (let i = 0; i < 7; i++) { const d = new Date(mon); d.setDate(mon.getDate() + i); out.push(this.dayKey(d)); }
+    return out;
+  }
+  // Counted back through the dated log, so it reads the same after a reload, on another
+  // device, or a month later. A day that has not happened yet cannot break a run: if
+  // today holds nothing, counting starts at yesterday, because today is not over.
+  computeStreak(meals) {
+    const have = {};
+    (meals || this.state.meals).forEach(m => { have[this.dayKey(m.ts)] = true; });
+    const day = new Date(); day.setHours(12,0,0,0);
+    if (!have[this.dayKey(day)]) day.setDate(day.getDate() - 1);
+    let n = 0;
+    while (have[this.dayKey(day)]) { n++; day.setDate(day.getDate() - 1); }
+    return n;
   }
   // Fibre per 100 g, from standard food composition tables. Only consulted when the
   // vision call did not return a figure — a measured value always wins.
@@ -3058,11 +3097,19 @@ class Component extends DCLogic {
     const pr = Math.round(Math.min(1, pro/T.protein)*40);
     return { lg, df, pr, total:lg+df+pr };
   }
+  WEEK_LABELS = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
   myWeek() {
-    const T = this.targets(); const d = this.today();
-    const days = this.state.week.map(w => Object.assign({}, w, { pts:this.dayPoints(w.kcal,w.pro,w.logged,T).total }));
+    const T = this.targets(), todayK = this.dayKey();
+    // Each day is read back out of the dated log, so the week cannot fall out of step
+    // with the plates and needs no Sunday reset: next Monday simply asks for new keys.
+    const days = this.weekKeys().map((k, i) => {
+      const t = this.dayTotals(k);
+      return { d: this.WEEK_LABELS[i], key: k, kcal: t.n.k, pro: t.n.p, logged: t.logged,
+        isToday: k === todayK, future: k > todayK,
+        pts: this.dayPoints(t.n.k, t.n.p, t.logged, T).total };
+    });
+    const d = this.today();
     const tp = this.dayPoints(d.n.k, d.n.p, d.logged, T);
-    days.push({ d:'Sun', kcal:d.n.k, pro:d.n.p, logged:d.logged, pts:tp.total });
     return { days, todayPts:tp, T, d };
   }
   me() {
@@ -4526,7 +4573,7 @@ class Component extends DCLogic {
     try {
       await this.sbFetch('/rest/v1/days?on_conflict=user_id,day', {
         method: 'POST', headers: { prefer: 'resolution=merge-duplicates,return=minimal' },
-        body: [{ user_id: c.uid, day: new Date().toISOString().slice(0, 10),
+        body: [{ user_id: c.uid, day: this.dayKey(),
           kcal: d.n.k, protein: d.n.p, fibre: d.n.fb || 0, fat: d.n.f,
           meals: d.logged, points: W.todayPts.total,
           deficit: d.logged > 0 ? Math.max(0, T.target - d.n.k) : 0,
@@ -4591,6 +4638,31 @@ class Component extends DCLogic {
   setKey(v) { try { v ? localStorage.setItem(this.KEY_STORE, v) : localStorage.removeItem(this.KEY_STORE); } catch(e) {} }
   maskKey(k) { return k ? k.slice(0, 7) + '…' + k.slice(-4) : ''; }
 
+  // ---------- the model ----------
+  // Claude Opus 5.5. Keep MODEL and modelPayload() in step with api/vision.js.
+  MODEL = 'claude-opus-5-5';
+  // Opus 5.5 always thinks before it answers, and the thinking counts against
+  // max_tokens. So each caller's max_tokens is treated as room for the ANSWER and the
+  // request adds headroom on top; a 4-token key check would otherwise run out mid-
+  // thought and come back empty. No temperature: Opus 5.5 rejects it with a 400.
+  // fallbacks:'default' lets the API re-run a declined request on a fallback model
+  // inside the same call (needs the server-side-fallback beta header).
+  modelPayload(body) {
+    return { model: this.MODEL,
+      max_tokens: Math.min(16000, (body.max_tokens || 1500) + 4000),
+      output_config: { effort: 'medium' },
+      fallbacks: 'default',
+      system: body.system, messages: body.messages };
+  }
+  // Only text blocks are the answer; a reply can open with a thinking block.
+  readReply(j) {
+    if (j && j.stop_reason === 'refusal')
+      throw new Error('The AI declined this one. Try another photo, or log it by hand.');
+    const t = ((j && j.content) || []).filter(c => c && c.type === 'text').map(c => c.text || '').join('').trim();
+    if (!t && j && j.stop_reason === 'max_tokens')
+      throw new Error('The AI ran out of room before answering. Try again.');
+    return t;
+  }
   async callAnthropic(body, key) {
     const r = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
@@ -4598,15 +4670,11 @@ class Component extends DCLogic {
         'content-type': 'application/json',
         'x-api-key': key,
         'anthropic-version': '2023-06-01',
+        'anthropic-beta': 'server-side-fallback-2026-07-01',
         // Anthropic requires this opt-in for calls made straight from a browser.
         'anthropic-dangerous-direct-browser-access': 'true'
       },
-      body: JSON.stringify({
-        model: body.model || 'claude-sonnet-4-5',
-        max_tokens: body.max_tokens || 1500,
-        system: body.system,
-        messages: body.messages
-      })
+      body: JSON.stringify(this.modelPayload(body))
     });
     const j = await r.json().catch(() => null);
     if (!r.ok) {
@@ -4618,12 +4686,12 @@ class Component extends DCLogic {
         : /failed to fetch|networkerror/i.test(m) ? 'Could not reach Anthropic. Check your connection.'
         : m.slice(0, 90));
     }
-    return (j.content || []).map(c => c.text || '').join('').trim();
+    return this.readReply(j);
   }
 
   async askModel(body) {
     if (typeof window !== 'undefined' && window.claude && window.claude.complete) {
-      try { return await window.claude.complete(Object.assign({ model:'claude-sonnet-4-5' }, body)); }
+      try { return await window.claude.complete(Object.assign({ model:this.MODEL }, body)); }
       catch(e) { return await window.claude.complete(body); }
     }
     // Server route first — there the key never leaves your host. Probe once per session
@@ -5069,7 +5137,7 @@ class Component extends DCLogic {
       if (d.n.p < T2.protein && d.n.p+nn.p >= T2.protein) won.push({ n:'Protein floor cleared', s:'You hit '+(d.n.p+nn.p)+'g. That is the hard one.' });
       if (d.logged < 3 && d.logged+1 >= 3) won.push({ n:'Full day logged', s:'Three plates. Maximum logging points.' });
       if (d.logged+1 >= 3 && d.n.k+nn.k <= T2.target) won.push({ n:'Clean day', s:'Under target with a complete log.' });
-      this.setState({ meals, screen:'home', confetti: won.length ? 'win' : 'small',
+      this.setState({ meals, streak: this.computeStreak(meals), screen:'home', confetti: won.length ? 'win' : 'small',
         log:{ step:'capture', photo:null, after:null, note:'', dish:'', items:[], baseItems:null, override:null, conf:'medium', engine:'', leftover:0, listening:false, err:null, phase:0 } },
         () => { this.persist({ meals }); this.buzz(30);
           this.top(); this.sbPush(); });
@@ -5455,7 +5523,7 @@ class Component extends DCLogic {
       // home
       streak: S.streak,
       verdict: { head: d.n.k===0 ? 'Nothing logged yet today.' : (d.n.k>T.target ? 'Over the line by '+(d.n.k-T.target)+'.' : (T.target-d.n.k)+' left today.'),
-        sub: S.meals.length===0 && !S.week.some(x=>x.logged>0)
+        sub: S.meals.length===0
           ? 'Your first plate sets the baseline. Tap ＋.'
           : (rank===1 ? 'Top of the table. Hold it.' : 'You sit '+this.ord(rank)+' of '+ranked.length+' · '+(this.composite(ranked[0])-this.composite(me))+' pts behind '+ranked[0].name) },
       ring: { color: d.n.k>T.target ? H.red : H.k, dash: Math.round(Math.min(1, d.n.k/T.target)*528)+' 528',
@@ -5758,7 +5826,7 @@ class Component extends DCLogic {
           { label:'Wipe local data', value:'Reset', color:H.red, act:()=>{ try { localStorage.removeItem(this.KEY); } catch(e) {}
             try { localStorage.removeItem(this.KEY+'_seen'); } catch(e) {}
             this.setState({ meals:[], weights:[], streak:0, freezes:0, wins:0, promoted:false, screen:'onboard', ob:{ step:0 },
-              week: S.week.map(d => ({ d:d.d, kcal:0, pro:0, logged:0 })), seen:null, tour:0,
+              seen:null, tour:0,
               health: Object.assign({}, S.health, { connected:false, move:0, resting:0, exercise:0, stand:0, steps:0, workouts:[] }) });
             this.fire('Local data wiped', 'Back to a clean slate.', '⟲', H.red); } } ] },
       chart: { points: noChart ? '' : pointsStr,
@@ -5861,7 +5929,8 @@ class Component extends DCLogic {
         hasNote: !!sheetMeal.note, note:sheetMeal.note } : { open:false, items:[], macros:[] },
       closeSheet: () => this.setState({ sheetId:null }),
       deleteMeal: () => this.setState(s => { const meals = s.meals.filter(m=>m.id!==s.sheetId);
-        this.persist({ meals }); return { meals, sheetId:null }; }),
+        const streak = this.computeStreak(meals);
+        this.persist({ meals, streak }); return { meals, streak, sheetId:null }; }),
       repeatMeal: () => { if (!sheetMeal) return; this.setState({ sheetId:null, screen:'log',
         log: Object.assign({}, S.log, { step:'confirm', dish:sheetMeal.dish, items:sheetMeal.items.map(i=>Object.assign({},i)),
           baseItems:sheetMeal.items.map(i=>Object.assign({},i)), override:null,
@@ -5922,7 +5991,7 @@ class Component extends DCLogic {
         const part = hr < 11 ? 'Morning' : (hr < 17 ? 'Afternoon' : 'Evening');
         const first = (S.prof.name || 'You').split(' ')[0];
         return { head: part + ', ' + first + '.',
-          sub: S.onboarded && (S.meals.length || S.week.some(x=>x.logged>0))
+          sub: S.onboarded && S.meals.length
             ? this.ord(rank) + ' of ' + ranked.length + ' · ' + this.composite(me).toLocaleString() + ' pts this week'
             : 'Nothing logged yet. Let’s start.',
           streakColor: S.streak > 0 ? H.gold : H.dim,
